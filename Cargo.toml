@@ -1,0 +1,21 @@
+[package]
+name = "profilo"
+version = "0.1.0"
+edition = "2021"
+description = "Dev environments and program profiles using systemd-nspawn"
+rust-version = "1.74"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+[dev-dependencies]
+libc = "0.2"
+
+
+[profile.release]
+lto = true
+strip = true
