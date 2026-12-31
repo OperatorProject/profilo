@@ -20,9 +20,10 @@ for everything else.
 **Rootfs persistence** is one of two modes:
 
 - `reflink` (default): each profile owns a full copy of the image, made
-  with `cp -a --reflink=auto`. On btrfs and XFS this is an instant
-  copy-on-write snapshot; elsewhere it is a plain copy (profilo warns
-  when reflink is unavailable).
+  with `cp -a --reflink=auto`. On btrfs and XFS with reflink=1 this is an
+  instant copy-on-write snapshot. profilo never falls back to a plain
+  copy: where reflink is unavailable, `new` uses overlay persistence
+  instead, and an explicit `--persistence reflink` is an error there.
 - `overlay`: profiles share one read-only image; changes to the
   configured container paths (`/etc`, `/var`, `/usr` by default) land in
   per-profile overlay upper dirs, passed to nspawn as
@@ -167,6 +168,9 @@ plain directory:
 - `mount` errors with `persistence = "overlay"` rootless — some
   kernels or policies refuse unprivileged overlay mounts over certain
   filesystems; use `reflink` or `--root`.
+- `reflink` errors from `new` or `clone` — profilo never plain-copies a
+  rootfs; the data filesystem has no reflink support, so new profiles use
+  overlay persistence and cloning reflink profiles refuses.
 
 ## Testing
 

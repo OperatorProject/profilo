@@ -3,7 +3,7 @@
 //! space if /tmp is not writable.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -122,12 +122,12 @@ fn set_exec(p: &std::path::Path) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-const CFG_REFLINK: &str = "default_image = \"tiny\"\ndefault_persistence = \"reflink\"\nnetwork = \"private\"\ndefault_shell = \"bash\"\n";
-const CFG_OVERLAY: &str = "default_image = \"tiny\"\ndefault_persistence = \"overlay\"\nnetwork = \"private\"\n";
+const CFG: &str = "default_image = \"tiny\"\ndefault_persistence = \"overlay\"\nnetwork = \"private\"\ndefault_shell = \"bash\"\n";
+const CFG_REFLINK: &str = "default_image = \"tiny\"\ndefault_persistence = \"reflink\"\nnetwork = \"private\"\n";
 
 #[test]
 fn new_and_shell_dry_run() {
-    let e = Env::new("basic", CFG_REFLINK);
+    let e = Env::new("basic", CFG);
     let out = e.import_tiny();
     e.must(&out, "image import");
     assert!(e.data("images/tiny/etc/os-release").len() > 0);
@@ -136,7 +136,7 @@ fn new_and_shell_dry_run() {
     let out = e.run(&["new", "proj", "--image", "tiny"]);
     e.must(&out, "profilo new");
     assert!(PathBuf::from(e.data("profiles/proj/profile.toml")).is_file());
-    assert!(PathBuf::from(e.data("profiles/proj/root/etc/os-release")).is_file());
+    assert!(PathBuf::from(e.data("profiles/proj/overlays/etc")).is_dir());
     assert!(PathBuf::from(e.data("profiles/proj/home/.bashrc")).is_file());
 
     let out = e.run(&["--dry-run", "shell", "proj"]);
@@ -145,12 +145,14 @@ fn new_and_shell_dry_run() {
     assert!(err.contains("--machine=profilo-proj"), "{err}");
     assert!(err.contains("--register=no"), "{err}");
     assert!(err.contains("--private-network"), "{err}");
+    assert!(err.contains("--read-only"), "{err}");
+    assert!(err.contains("--overlay=+/etc:"), "{err}");
     assert!(err.contains("--bind="), "{err}");
     assert!(err.contains("/root:rootidmap"), "{err}");
-    assert!(err.contains("profiles/proj/root"), "{err}");
+    assert!(err.contains("images/tiny"), "{err}");
     assert!(err.contains("bash"), "{err}");
     assert!(err.contains("--setenv=PROFILO_PROFILE=proj"), "{err}");
-    assert!(!err.contains("--read-only"), "{err}");
+    assert!(!err.contains("profiles/proj/root"), "{err}");
 
     // Running again through the shim: real exec path, exit code forwarded.
     let (out, argv) = e.run_record("exec1", &["run", "-p", "proj", "--", "/bin/true", "arg1"]);
@@ -163,7 +165,7 @@ fn new_and_shell_dry_run() {
 
 #[test]
 fn run_forwards_exit_code() {
-    let e = Env::new("exitcode", CFG_REFLINK);
+    let e = Env::new("exitcode", CFG);
     e.import_tiny();
     e.run(&["new", "proj", "--image", "tiny"]);
 
@@ -175,7 +177,7 @@ fn run_forwards_exit_code() {
 
 #[test]
 fn running_profiles_refuse_operations() {
-    let e = Env::new("locks", CFG_REFLINK);
+    let e = Env::new("locks", CFG);
     e.import_tiny();
     e.run(&["new", "proj", "--image", "tiny"]);
 
@@ -203,7 +205,7 @@ fn running_profiles_refuse_operations() {
 
 #[test]
 fn overlay_mode() {
-    let e = Env::new("overlay", CFG_OVERLAY);
+    let e = Env::new("overlay", CFG);
     e.import_tiny();
     let out = e.run(&["new", "proj", "--image", "tiny"]);
     e.must(&out, "overlay new");
@@ -224,7 +226,7 @@ fn overlay_mode() {
 
 #[test]
 fn templates_and_bootstrap() {
-    let e = Env::new("templates", CFG_REFLINK);
+    let e = Env::new("templates", CFG);
     e.import_tiny();
 
     let out = e.run(&[
@@ -269,7 +271,7 @@ fn templates_and_bootstrap() {
 
 #[test]
 fn disposable_shell_and_gc() {
-    let e = Env::new("disposable", CFG_REFLINK);
+    let e = Env::new("disposable", CFG);
     e.import_tiny();
 
     let out = e.run(&["--dry-run", "shell"]);
@@ -300,7 +302,7 @@ fn disposable_shell_and_gc() {
 
 #[test]
 fn list_clone_home_and_image_guard() {
-    let e = Env::new("list", CFG_REFLINK);
+    let e = Env::new("list", CFG);
     e.import_tiny();
     e.run(&["new", "a", "--image", "tiny"]);
     e.run(&["new", "b", "--image", "tiny"]);
@@ -314,7 +316,7 @@ fn list_clone_home_and_image_guard() {
 
     let out = e.run(&["clone", "b", "c"]);
     e.must(&out, "clone");
-    assert!(PathBuf::from(e.data("profiles/c/root/etc/os-release")).is_file());
+    assert!(PathBuf::from(e.data("profiles/c/overlays/etc")).is_dir());
     assert!(PathBuf::from(e.data("profiles/c/home/.bashrc")).is_file());
 
     let out = e.run(&["home", "b"]);
@@ -341,7 +343,7 @@ fn list_clone_home_and_image_guard() {
 
 #[test]
 fn bad_names_and_missing_things() {
-    let e = Env::new("errors", CFG_REFLINK);
+    let e = Env::new("errors", CFG);
     e.import_tiny();
 
     for bad in ["../etc", "a:b", "-x", ".hidden"] {
@@ -350,8 +352,8 @@ fn bad_names_and_missing_things() {
     }
     let out = e.run(&["shell", "nope"]);
     assert!(!out.status.success());
-        let src = e.tiny_src();
-        let out = e.run(&["image", "import", "../evil", src.as_str()]);
+    let src = e.tiny_src();
+    let out = e.run(&["image", "import", "../evil", src.as_str()]);
     assert!(!out.status.success());
 }
 
@@ -370,7 +372,7 @@ fn config_is_created_on_first_run() {
 
 #[test]
 fn completions_and_doctor_smoke() {
-    let e = Env::new("misc", CFG_REFLINK);
+    let e = Env::new("misc", CFG);
     let out = e.run(&["completions", "bash"]);
     e.must(&out, "completions");
     assert!(String::from_utf8_lossy(&out.stdout).contains("profilo"));
@@ -385,4 +387,62 @@ fn completions_and_doctor_smoke() {
     let out = e.run(&["--help"]);
     e.must(&out, "help");
     assert!(String::from_utf8_lossy(&out.stdout).contains("Open a shell in a profile"));
+}
+
+#[test]
+fn reflink_mode_or_fallback() {
+    let e = Env::new("reflink", CFG_REFLINK);
+    e.import_tiny();
+
+    if supports_reflink(&e.root.join("data")) {
+        let out = e.run(&["new", "proj", "--image", "tiny"]);
+        e.must(&out, "new with default reflink");
+        assert!(PathBuf::from(e.data("profiles/proj/root/etc/os-release")).is_file());
+        let toml = fs::read_to_string(e.data("profiles/proj/profile.toml")).unwrap();
+        assert!(toml.contains("reflink"), "{toml}");
+
+        let out = e.run(&["new", "p2", "--image", "tiny", "--persistence", "reflink"]);
+        e.must(&out, "explicit reflink");
+        let out = e.run(&["clone", "p2", "p3"]);
+        e.must(&out, "clone reflink profile");
+    } else {
+        // Explicit reflink where unsupported is an error, never a plain copy.
+        let out = e.run(&["new", "proj", "--image", "tiny", "--persistence", "reflink"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("reflink"));
+
+        // The implicit default falls back to overlay.
+        let out = e.run(&["new", "proj", "--image", "tiny"]);
+        e.must(&out, "fallback to overlay");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(combined.contains("overlay persistence"), "{combined}");
+        assert!(PathBuf::from(e.data("profiles/proj/overlays/etc")).is_dir());
+        assert!(!PathBuf::from(e.data("profiles/proj/root")).exists());
+        let toml = fs::read_to_string(e.data("profiles/proj/profile.toml")).unwrap();
+        assert!(toml.contains("overlay"), "{toml}");
+
+        let out = e.run(&["clone", "proj", "proj2"]);
+        e.must(&out, "clone overlay profile");
+        assert!(PathBuf::from(e.data("profiles/proj2/overlays/etc")).is_dir());
+    }
+}
+
+/// Whether the filesystem holding `dir` supports reflink (FICLONE).
+fn supports_reflink(dir: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let a = dir.join("refprobe-a");
+    let b = dir.join("refprobe-b");
+    let ok = (|| {
+        let fa = fs::File::create(&a).ok()?;
+        let fb = fs::File::create(&b).ok()?;
+        Some(unsafe { libc::ioctl(fb.as_raw_fd(), 0x40049409, fa.as_raw_fd()) } == 0)
+    })()
+    .unwrap_or(false);
+    let _ = fs::remove_file(&a);
+    let _ = fs::remove_file(&b);
+    ok
 }

@@ -47,6 +47,14 @@ pub fn clone(ctx: &Ctx, src: &str, dst: &str) -> Result<i32> {
     let profile: Profile = load_toml(&paths::profile_toml(&ctx.data, src))
         .with_context(|| format!("profile {src:?} is unreadable"))?;
     ctx.require_image(&profile.image)?;
+
+    // Cloning a reflink profile means copying its rootfs; refuse to plain-copy.
+    if profile.persistence() == Persistence::Reflink && !fsutil::supports_reflink(&ctx.data) {
+        bail!(
+            "cloning {src:?} would plain-copy its rootfs: {} has no reflink support; recreate the profile with overlay persistence instead",
+            ctx.data.display()
+        );
+    }
     match profile.persistence() {
         Persistence::Reflink => {
             fsutil::copy_tree(&sdir.join("root"), &ddir.join("root"))?;

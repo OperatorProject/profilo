@@ -19,6 +19,14 @@ pub fn import(ctx: &Ctx, name: &str, path: &Path, force: bool) -> Result<i32> {
     }
     let import_result: Result<()> = if path.is_dir() {
         println!("{} importing {} from directory", fmt::dim("::"), name);
+        let _ = std::fs::create_dir_all(&ctx.data);
+        if !fsutil::supports_reflink(&ctx.data) {
+            println!(
+                "{} no reflink on {}: the image is stored as one full copy",
+                fmt::yellow("note:"),
+                ctx.data.display()
+            );
+        }
         fsutil::copy_tree(path, &dst)
     } else if path.is_file() {
         println!(

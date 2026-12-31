@@ -214,7 +214,7 @@ pub fn run(data: &Path) -> Result<i32> {
         checks.push(ok("reflink (FICLONE) works: profile copies are cheap"));
     } else {
         checks.push(warn(
-            "no reflink on this filesystem: profile copies are full copies; consider persistence = \"overlay\"",
+            "no reflink on this filesystem: new profiles fall back to overlay persistence; explicit --persistence reflink will fail",
         ));
     }
     if userns_ok && data_ok {

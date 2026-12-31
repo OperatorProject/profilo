@@ -34,7 +34,7 @@ pub fn new_profile(ctx: &Ctx, args: NewArgs) -> Result<i32> {
     }
     let template = load_template_opt(ctx, args.template.as_deref())?;
     let cli_env = parse_env_pairs(&args.setenv)?;
-    let eff = Effective::from_config_template(&ctx.cfg, template.as_ref()).with_cli(
+    let mut eff = Effective::from_config_template(&ctx.cfg, template.as_ref()).with_cli(
         args.image.clone(),
         args.user.clone(),
         args.shell.clone(),
@@ -49,6 +49,26 @@ pub fn new_profile(ctx: &Ctx, args: NewArgs) -> Result<i32> {
         );
     }
     let image_path = ctx.require_image(&eff.image)?;
+
+    // Never plain-copy a rootfs: reflink persistence needs actual reflink.
+    if eff.persistence == Persistence::Reflink && !fsutil::supports_reflink(&ctx.data) {
+        if args
+            .persistence
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("reflink"))
+        {
+            bail!(
+                "--persistence reflink was requested, but {} does not support reflink; use overlay persistence or a reflink-capable filesystem (btrfs, XFS with reflink=1)",
+                ctx.data.display()
+            );
+        }
+        println!(
+            "{} no reflink on {}; new profiles here use overlay persistence",
+            fmt::yellow("note:"),
+            ctx.data.display()
+        );
+        eff.persistence = Persistence::Overlay;
+    }
 
     let home = paths::profile_home_dir(&ctx.data, &args.name);
     // Everything up to writing profile.toml is one creation step: if any of
@@ -65,14 +85,8 @@ pub fn new_profile(ctx: &Ctx, args: NewArgs) -> Result<i32> {
         session::seed_shell_rc(&home)?;
         match eff.persistence {
             Persistence::Reflink => {
-                if !fsutil::supports_reflink(&ctx.data) {
-                    println!(
-                        "{} this filesystem has no reflink support; copying the image may take a while",
-                        fmt::yellow("note:")
-                    );
-                }
                 println!(
-                    "{} copying image {}",
+                    "{} reflink-copying image {}",
                     fmt::dim("::"),
                     fmt::bold(&eff.image)
                 );
