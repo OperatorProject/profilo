@@ -22,9 +22,9 @@ impl Persistence {
         match s {
             "reflink" => Ok(Persistence::Reflink),
             "overlay" => Ok(Persistence::Overlay),
-            other => bail!(
-                "unknown persistence mode {other:?}; expected \"reflink\" or \"overlay\""
-            ),
+            other => {
+                bail!("unknown persistence mode {other:?}; expected \"reflink\" or \"overlay\"")
+            }
         }
     }
     pub fn as_str(self) -> &'static str {
@@ -51,6 +51,8 @@ pub struct Config {
     pub overlay_dirs: Vec<String>,
     pub nspawn_extra_args: Vec<String>,
     pub sudo_program: String,
+    /// Program used to download rootfs archives (`image pull`).
+    pub download_program: String,
     pub data_dir: Option<String>,
     pub runtime_dir: Option<String>,
 }
@@ -67,6 +69,7 @@ impl Default for Config {
             overlay_dirs: DEFAULT_OVERLAY_DIRS.iter().map(|s| s.to_string()).collect(),
             nspawn_extra_args: Vec::new(),
             sudo_program: "sudo".into(),
+            download_program: "curl".into(),
             data_dir: None,
             runtime_dir: None,
         }
@@ -94,10 +97,10 @@ impl Config {
                 .with_context(|| format!("writing {}", path.display()))?;
             return Ok(Config::default());
         }
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Config = toml::from_str(&text)
-            .with_context(|| format!("parsing {}", path.display()))?;
+        let text =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let cfg: Config =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -149,6 +152,9 @@ nspawn_extra_args = []
 
 # Privilege elevation program for --root mode.
 sudo_program = "sudo"
+
+# Program used by `profilo image pull` to download rootfs archives.
+download_program = "curl"
 
 # Optional overrides for where profilo keeps its state:
 # data_dir = "/somewhere/profilo-data"
@@ -203,15 +209,13 @@ impl Profile {
 }
 
 pub fn load_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
 pub fn save_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     let text = toml::to_string_pretty(value)
         .with_context(|| format!("serializing for {}", path.display()))?;
@@ -268,11 +272,8 @@ impl Effective {
             binds: t.binds.clone(),
             binds_ro: t.binds_ro.clone(),
             env: t.env.clone(),
-            extra_nspawn_args: [
-                cfg.nspawn_extra_args.clone(),
-                t.extra_nspawn_args.clone(),
-            ]
-            .concat(),
+            extra_nspawn_args: [cfg.nspawn_extra_args.clone(), t.extra_nspawn_args.clone()]
+                .concat(),
         }
     }
 
@@ -342,7 +343,10 @@ bootstrap = "dnf install -y zsh"
 "#;
         let t: Template = toml::from_str(toml_src).unwrap();
         assert_eq!(t.image, "fedora");
-        assert_eq!(t.env.get("PROFILO_CLIENT").map(String::as_str), Some("bobcorp"));
+        assert_eq!(
+            t.env.get("PROFILO_CLIENT").map(String::as_str),
+            Some("bobcorp")
+        );
 
         let cfg = Config::default();
         let e = Effective::from_config_template(&cfg, Some(&t));

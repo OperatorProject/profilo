@@ -1,9 +1,11 @@
 //! profilo: dev environments and program profiles using systemd-nspawn.
 
+mod catalog;
 mod cli;
 mod commands;
 mod config;
 mod doctor;
+mod download;
 mod fmt;
 mod fsutil;
 mod launch;
@@ -54,10 +56,7 @@ fn run(cli: Cli) -> Result<i32> {
 
     // Opportunistic GC of stale disposable sessions.
     if !cli.dry_run {
-        let _ = session::gc_sessions(
-            &paths::sessions_dir(&ctx.runtime),
-            ctx.cfg.session_gc_age,
-        );
+        let _ = session::gc_sessions(&paths::sessions_dir(&ctx.runtime), ctx.cfg.session_gc_age);
     }
 
     match cli.command {
@@ -148,7 +147,7 @@ fn run(cli: Cli) -> Result<i32> {
         } => shell::shell(
             &ctx,
             shell::ShellArgs {
-                  name: profile,
+                name: profile,
                 template,
                 image,
                 binds: bind,
@@ -159,7 +158,10 @@ fn run(cli: Cli) -> Result<i32> {
                 command: Some(cmd),
             },
         ),
-        Commands::List { templates, no_sizes } => commands::list::list(&ctx, templates, no_sizes),
+        Commands::List {
+            templates,
+            no_sizes,
+        } => commands::list::list(&ctx, templates, no_sizes),
         Commands::Rm { names } => commands::misc::rm(&ctx, &names),
         Commands::Clone { src, dst } => commands::misc::clone(&ctx, &src, &dst),
         Commands::Home { name } => commands::misc::home(&ctx, &name),
@@ -171,6 +173,25 @@ fn run(cli: Cli) -> Result<i32> {
                 commands::image::import(&ctx, &name, &path, force)
             }
             ImageCmd::List => commands::image::list(&ctx),
+            ImageCmd::Pull {
+                target,
+                name,
+                force,
+                no_verify,
+                sha256,
+                insecure,
+            } => commands::image::pull(
+                &ctx,
+                commands::image::PullArgs {
+                    target,
+                    name,
+                    force,
+                    no_verify,
+                    sha256,
+                    insecure,
+                },
+            ),
+            ImageCmd::Catalog => commands::image::catalog(&ctx),
             ImageCmd::Rm { name, force } => commands::image::rm(&ctx, &name, force),
         },
     }

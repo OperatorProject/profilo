@@ -14,8 +14,7 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     if !src.is_dir() {
         bail!("{} is not a directory", src.display());
     }
-    fs::create_dir_all(dst)
-        .with_context(|| format!("creating {}", dst.display()))?;
+    fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
     let status = Command::new("cp")
         .arg("-a")
         .arg("--reflink=auto")
@@ -25,7 +24,11 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
         .status()
         .with_context(|| format!("running cp to populate {}", dst.display()))?;
     if !status.success() {
-        bail!("cp -a --reflink=auto {}/. {} failed", src.display(), dst.display());
+        bail!(
+            "cp -a --reflink=auto {}/. {} failed",
+            src.display(),
+            dst.display()
+        );
     }
     Ok(())
 }
@@ -85,8 +88,7 @@ pub fn supports_reflink(dir: &Path) -> bool {
 
 /// Extract a tar archive into `dst`; compression is auto-detected by tar(1).
 pub fn extract_tar(tar: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)
-        .with_context(|| format!("creating {}", dst.display()))?;
+    fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
     let status = Command::new("tar")
         .arg("-xf")
         .arg(tar)
@@ -96,6 +98,138 @@ pub fn extract_tar(tar: &Path, dst: &Path) -> Result<()> {
         .with_context(|| format!("running tar on {}", tar.display()))?;
     if !status.success() {
         bail!("tar -xf {} -C {} failed", tar.display(), dst.display());
+    }
+    Ok(())
+}
+
+/// List the entries of a tar archive; compression is auto-detected.
+pub fn tar_list(tar: &Path) -> Result<Vec<String>> {
+    let out = Command::new("tar")
+        .arg("--auto-compress")
+        .arg("-tf")
+        .arg(tar)
+        .output()
+        .with_context(|| format!("running tar -tf on {}", tar.display()))?;
+    if !out.status.success() {
+        bail!(
+            "tar -tf {} failed: {}",
+            tar.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.to_string())
+        .collect())
+}
+
+/// Apply an OCI layer's whiteouts to `dst` before the layer is extracted:
+/// `.wh.<name>` deletes `<name>`, `.wh..wh..opq` deletes every lower entry
+/// in its directory.
+fn apply_whiteouts(entries: &[String], dst: &Path) {
+    for entry in entries {
+        let rel = entry.trim_start_matches("./");
+        let Some(name) = Path::new(rel).file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == ".wh..wh..opq" {
+            let dir = match Path::new(rel).parent() {
+                Some(p) if !p.as_os_str().is_empty() => dst.join(p),
+                _ => dst.to_path_buf(),
+            };
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for child in rd.flatten() {
+                    let _ = remove_tree(&child.path());
+                }
+            }
+        } else if let Some(target) = name.strip_prefix(".wh.") {
+            if target.is_empty() {
+                continue;
+            }
+            let path = match Path::new(rel).parent() {
+                Some(p) if !p.as_os_str().is_empty() => dst.join(p).join(target),
+                _ => dst.join(target),
+            };
+            let _ = remove_tree(&path);
+        }
+    }
+}
+
+/// Delete `.wh.*` marker files left behind by layer extraction.
+fn remove_whiteout_files(root: &Path) {
+    let Ok(rd) = fs::read_dir(root) else { return };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            remove_whiteout_files(&path);
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".wh."))
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Extract one OCI layer tarball onto `dst`, honoring whiteouts.
+pub fn extract_layer(blob: &Path, dst: &Path) -> Result<()> {
+    let entries = tar_list(blob)?;
+    apply_whiteouts(&entries, dst);
+    extract_tar(blob, dst)?;
+    remove_whiteout_files(dst);
+    Ok(())
+}
+
+/// Extract an OCI image archive (outer tar holding `index.json` and
+/// `blobs/sha256/...`) into `dst`, applying layers in manifest order.
+/// `scratch` is a temporary directory for the unpacked layout, removed by
+/// the caller.
+pub fn extract_oci_archive(archive: &Path, dst: &Path, scratch: &Path) -> Result<()> {
+    fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
+    let oci = scratch.join("oci");
+    extract_tar(archive, &oci)?;
+    let index_path = oci.join("index.json");
+    let index_text = fs::read_to_string(&index_path).with_context(|| {
+        format!(
+            "reading {} (not an OCI image archive?)",
+            index_path.display()
+        )
+    })?;
+    let index: serde_json::Value = serde_json::from_str(&index_text)
+        .with_context(|| format!("parsing {}", index_path.display()))?;
+    let manifest_digest = index["manifests"][0]["digest"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("{} has no manifests[0].digest", index_path.display()))?;
+    let manifest_hex = manifest_digest
+        .strip_prefix("sha256:")
+        .unwrap_or(manifest_digest);
+    let manifest_path = oci.join("blobs").join("sha256").join(manifest_hex);
+    let manifest_text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
+        .with_context(|| format!("parsing {}", manifest_path.display()))?;
+    let layers = manifest["layers"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("{} has no layers array", manifest_path.display()))?;
+    if layers.is_empty() {
+        bail!("OCI archive {} contains no layers", archive.display());
+    }
+    for layer in layers {
+        let digest = layer["digest"].as_str().ok_or_else(|| {
+            anyhow::anyhow!("layer without digest in {}", manifest_path.display())
+        })?;
+        let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+        let blob = oci.join("blobs").join("sha256").join(hex);
+        if !blob.is_file() {
+            bail!(
+                "OCI layer blob {} missing from {}",
+                blob.display(),
+                archive.display()
+            );
+        }
+        extract_layer(&blob, dst)?;
     }
     Ok(())
 }
@@ -232,7 +366,10 @@ mod tests {
         let dst = root.join("dst");
         copy_tree(&src, &dst).unwrap();
         assert!(dst.join("visible.txt").is_file());
-        assert_eq!(fs::read_to_string(dst.join("nested/.dotfile")).unwrap(), "hidden");
+        assert_eq!(
+            fs::read_to_string(dst.join("nested/.dotfile")).unwrap(),
+            "hidden"
+        );
     }
 
     #[test]
@@ -262,7 +399,10 @@ mod tests {
         assert!(st.success());
         let out = root.join("out");
         extract_tar(&tarball, &out).unwrap();
-        assert_eq!(fs::read_to_string(out.join("etc/os-release")).unwrap(), "ID=test\n");
+        assert_eq!(
+            fs::read_to_string(out.join("etc/os-release")).unwrap(),
+            "ID=test\n"
+        );
     }
 
     #[test]

@@ -21,16 +21,32 @@ pub struct Check {
 }
 
 fn ok(text: impl Into<String>) -> Check {
-    Check { status: Status::Ok, text: text.into(), hint: None }
+    Check {
+        status: Status::Ok,
+        text: text.into(),
+        hint: None,
+    }
 }
 fn warn(text: impl Into<String>) -> Check {
-    Check { status: Status::Warn, text: text.into(), hint: None }
+    Check {
+        status: Status::Warn,
+        text: text.into(),
+        hint: None,
+    }
 }
 fn fail(text: impl Into<String>, hint: impl Into<String>) -> Check {
-    Check { status: Status::Fail, text: text.into(), hint: Some(hint.into()) }
+    Check {
+        status: Status::Fail,
+        text: text.into(),
+        hint: Some(hint.into()),
+    }
 }
 fn info(text: impl Into<String>) -> Check {
-    Check { status: Status::Info, text: text.into(), hint: None }
+    Check {
+        status: Status::Info,
+        text: text.into(),
+        hint: None,
+    }
 }
 
 fn cmd_output(program: &str, args: &[&str]) -> Option<String> {
@@ -238,18 +254,38 @@ pub fn run(data: &Path) -> Result<i32> {
 
     // --- misc ---
     match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(_) => checks.push(ok("$XDG_RUNTIME_DIR is set (disposable sessions live on tmpfs)")),
+        Some(_) => checks.push(ok(
+            "$XDG_RUNTIME_DIR is set (disposable sessions live on tmpfs)",
+        )),
         None => checks.push(warn(
             "$XDG_RUNTIME_DIR is not set; disposable sessions fall back to /tmp/profilo-$UID",
         )),
     }
     if let Some(sel) = cmd_output("getenforce", &[]) {
-        checks.push(info(format!("SELinux: {sel} (rootless containers inherit your context)")));
+        checks.push(info(format!(
+            "SELinux: {sel} (rootless containers inherit your context)"
+        )));
     }
     if cmd_success("sudo", &["-n", "true"]) {
         checks.push(ok("passwordless sudo available (--root mode ready)"));
     } else {
         checks.push(info("sudo needs a password (--root mode will prompt)"));
+    }
+    if cmd_success("curl", &["--version"]) {
+        checks.push(ok(
+            "curl present (`profilo image pull` can download rootfs archives)",
+        ));
+    } else {
+        checks.push(warn(
+            "curl not found: `profilo image pull` cannot download images (set download_program in config.toml, or import tarballs instead)"));
+    }
+    if cmd_success("sha256sum", &["--version"]) {
+        checks.push(ok(
+            "sha256sum present (pull downloads are checksum-verified)",
+        ));
+    } else {
+        checks.push(warn(
+            "sha256sum not found: `profilo image pull` cannot verify downloads (install coreutils, or pass --no-verify)"));
     }
     if let Some(k) = cmd_output("uname", &["-r"]) {
         checks.push(info(format!("kernel {k}")));
@@ -281,7 +317,9 @@ pub fn run(data: &Path) -> Result<i32> {
     } else {
         println!(
             "{}",
-            fmt::yellow("rootless mode: NOT ready (fix the FAIL lines above; use --root in the meantime)")
+            fmt::yellow(
+                "rootless mode: NOT ready (fix the FAIL lines above; use --root in the meantime)"
+            )
         );
     }
     Ok(if any_fail { 1 } else { 0 })

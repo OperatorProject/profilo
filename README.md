@@ -8,7 +8,7 @@ and runs them as systemd-nspawn containers. It is designed to run
 unprivileged where the system supports it, with a `--root` escape hatch
 for everything else.
 
-    profilo image import fedora ./fedora.tar
+    profilo image pull fedora           # or: profilo image import fedora ./fedora.tar
     profilo new-template bobcorp fedora
     profilo new my-project -t bobcorp
     profilo shell my-project
@@ -90,6 +90,9 @@ command as PID 2 (`--as-pid2`) and forwards the container's exit code.
     profilo rm <name>...
     profilo clone <src> <dst>
     profilo image import <name> <tarball-or-directory> [--force]
+    profilo image pull <distro>[:<version>]|<url> [--name <image>] [--force]
+        [--sha256 <hex>] [--no-verify] [--insecure]
+    profilo image catalog
     profilo image list
     profilo image rm <name> [--force]         # refuses while profiles use it
     profilo home <name>
@@ -118,6 +121,7 @@ variables.
     overlay_dirs = ["/etc", "/var", "/usr"]
     nspawn_extra_args = []
     sudo_program = "sudo"
+    download_program = "curl"          # downloader for `image pull`
 
 Templates live at `~/.local/share/profilo/templates/<name>.toml`:
 
@@ -148,8 +152,24 @@ they create outside the idmapped home bind are host-root-owned.
 
 ## Getting rootfs images
 
-Anything tar(1) can extract (docker exports, distro tarballs), or a
-plain directory:
+Download a distro rootfs directly, distrobox-style:
+
+    profilo image pull fedora
+    profilo image pull ubuntu:24.04 --name noble
+    profilo image pull arch
+    profilo image pull https://example.com/rootfs.tar.xz --name mine
+
+`profilo image catalog` lists the built-in distros and versions (Fedora,
+Ubuntu, Alpine and Arch; with no version, the catalog default is used).
+Pulls use curl (configurable with `download_program`), resume partial
+downloads into `~/.local/share/profilo/cache/`, verify the SHA-256 against
+upstream sums when published, and install the image only after successful
+extraction. Use `--sha256 <hex>` to pin a checksum or `--no-verify` to
+skip verification. Fedora's container-base OCI archives have their layers
+applied in order.
+
+Anything tar(1) can extract (docker exports, distro tarballs), or a plain
+directory, can also be imported:
 
     docker create --name pf-export fedora:latest true
     docker export pf-export -o fedora.tar && docker rm pf-export

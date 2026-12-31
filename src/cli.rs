@@ -208,6 +208,28 @@ pub enum ImageCmd {
     },
     /// List imported images
     List,
+    /// Download a distro rootfs (e.g. `fedora`, `ubuntu:24.04`) or a tarball URL
+    Pull {
+        /// Distro name (`fedora`, `ubuntu:24.04`, ...) or a rootfs tarball URL
+        target: String,
+        /// Image name (inferred from the target when omitted)
+        #[arg(long)]
+        name: Option<String>,
+        /// Replace an existing image
+        #[arg(long)]
+        force: bool,
+        /// Skip SHA-256 verification against upstream sums
+        #[arg(long)]
+        no_verify: bool,
+        /// Expected SHA-256 of the tarball (overrides upstream sums)
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Allow insecure TLS connections (curl -k)
+        #[arg(long)]
+        insecure: bool,
+    },
+    /// List the built-in distro catalog
+    Catalog,
     /// Remove an image
     Rm {
         name: String,

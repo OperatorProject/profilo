@@ -83,7 +83,11 @@ impl Env {
             .env("NO_COLOR", "1")
             .env(
                 "PATH",
-                format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default()),
+                format!(
+                    "{}:{}",
+                    self.root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
             );
         c
     }
@@ -112,7 +116,11 @@ impl Env {
     }
 
     fn data(&self, rest: &str) -> String {
-        self.root.join("data/profilo").join(rest).display().to_string()
+        self.root
+            .join("data/profilo")
+            .join(rest)
+            .display()
+            .to_string()
     }
 }
 
@@ -123,7 +131,8 @@ fn set_exec(p: &std::path::Path) {
 }
 
 const CFG: &str = "default_image = \"tiny\"\ndefault_persistence = \"overlay\"\nnetwork = \"private\"\ndefault_shell = \"bash\"\n";
-const CFG_REFLINK: &str = "default_image = \"tiny\"\ndefault_persistence = \"reflink\"\nnetwork = \"private\"\n";
+const CFG_REFLINK: &str =
+    "default_image = \"tiny\"\ndefault_persistence = \"reflink\"\nnetwork = \"private\"\n";
 
 #[test]
 fn new_and_shell_dry_run() {
@@ -230,9 +239,13 @@ fn templates_and_bootstrap() {
     e.import_tiny();
 
     let out = e.run(&[
-        "new-template", "bobcorp", "tiny",
-        "--setenv", "CLIENT=bobcorp",
-        "--bootstrap", "/bin/true",
+        "new-template",
+        "bobcorp",
+        "tiny",
+        "--setenv",
+        "CLIENT=bobcorp",
+        "--bootstrap",
+        "/bin/true",
     ]);
     e.must(&out, "new-template");
     assert!(PathBuf::from(e.data("templates/bobcorp.toml")).is_file());
@@ -280,17 +293,31 @@ fn disposable_shell_and_gc() {
     assert!(err.contains("-x"), "{err}");
     assert!(err.contains("sessions/"), "{err}");
 
-    let sessions = PathBuf::from(e.root.join("runtime/profilo/sessions").display().to_string());
+    let sessions = PathBuf::from(
+        e.root
+            .join("runtime/profilo/sessions")
+            .display()
+            .to_string(),
+    );
     let count = fs::read_dir(&sessions).unwrap().flatten().count();
     assert_eq!(count, 1);
-    let session_dir = fs::read_dir(&sessions).unwrap().flatten().next().unwrap().path();
+    let session_dir = fs::read_dir(&sessions)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
     assert!(session_dir.join("home/.bashrc").is_file());
 
     // gc --age 0 collects it.
     let out = e.run(&["gc", "--age", "0"]);
     e.must(&out, "gc");
-    assert_eq!(fs::read_dir(&sessions).map(|rd| rd.flatten().count()).unwrap_or(0), 0);
-
+    assert_eq!(
+        fs::read_dir(&sessions)
+            .map(|rd| rd.flatten().count())
+            .unwrap_or(0),
+        0
+    );
 
     // `run --` without a profile name must not eat the first command word.
     let out = e.run(&["--dry-run", "run", "--", "cargo", "test"]);
@@ -431,6 +458,211 @@ fn reflink_mode_or_fallback() {
     }
 }
 
+#[test]
+fn image_pull_and_catalog() {
+    let e = Env::new("pull", CFG);
+    let src = e.root.join("pull-src");
+    // A plain rootfs tarball (ubuntu-base shape).
+    let rootfs = src.join("rootfs");
+    fs::create_dir_all(rootfs.join("etc")).unwrap();
+    fs::create_dir_all(rootfs.join("usr/bin")).unwrap();
+    fs::write(rootfs.join("etc/os-release"), "ID=pulled\n").unwrap();
+    fs::write(rootfs.join("usr/bin/sh"), "x").unwrap();
+    let plain = src.join("ubuntu-base-24.04.4-base-amd64.tar.gz");
+    assert!(Command::new("tar")
+        .args(["-czf"])
+        .arg(&plain)
+        .arg("-C")
+        .arg(&rootfs)
+        .arg(".")
+        .status()
+        .unwrap()
+        .success());
+    let sha256_of = |p: &Path| -> String {
+        let o = Command::new("sha256sum").arg(p).output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let sums = src.join("SHA256SUMS");
+    fs::write(
+        &sums,
+        format!(
+            "{}  ubuntu-base-24.04.4-base-amd64.tar.gz\n",
+            sha256_of(&plain)
+        ),
+    )
+    .unwrap();
+    // An Arch-shaped tarball: rootfs nested under one top-level directory.
+    let arch_root = src.join("arch-src/root.x86_64");
+    fs::create_dir_all(arch_root.join("etc")).unwrap();
+    fs::create_dir_all(arch_root.join("usr/bin")).unwrap();
+    fs::write(arch_root.join("etc/os-release"), "ID=arch\n").unwrap();
+    let arch_tar = src.join("archlinux-bootstrap-x86_64.tar.zst");
+    assert!(Command::new("tar")
+        .arg("--zstd")
+        .args(["-cf"])
+        .arg(&arch_tar)
+        .arg("-C")
+        .arg(src.join("arch-src"))
+        .arg("root.x86_64")
+        .status()
+        .unwrap()
+        .success());
+    // A two-layer OCI archive (Fedora container-base shape), layer 2
+    // whiteouts a file from layer 1.
+    let layer1 = src.join("layer1");
+    fs::create_dir_all(layer1.join("etc")).unwrap();
+    fs::create_dir_all(layer1.join("usr/bin")).unwrap();
+    fs::write(layer1.join("etc/os-release"), "ID=oci\n").unwrap();
+    fs::write(layer1.join("etc/stale"), "old\n").unwrap();
+    let layer2 = src.join("layer2");
+    fs::create_dir_all(layer2.join("etc")).unwrap();
+    fs::write(layer2.join("etc/os-release"), "ID=oci2\n").unwrap();
+    fs::write(layer2.join("etc/.wh.stale"), "").unwrap();
+    let blob1 = src.join("blob1.tar.gz");
+    let blob2 = src.join("blob2.tar.gz");
+    for (tree, blob) in [(&layer1, &blob1), (&layer2, &blob2)] {
+        assert!(Command::new("tar")
+            .args(["-czf"])
+            .arg(blob)
+            .arg("-C")
+            .arg(tree)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success());
+    }
+    let hex1 = sha256_of(&blob1);
+    let hex2 = sha256_of(&blob2);
+    let manifest = format!(
+        "{{\"layers\":[{{\"digest\":\"sha256:{hex1}\"}},{{\"digest\":\"sha256:{hex2}\"}}]}}"
+    );
+    let manifest_hex = "a".repeat(64);
+    let oci_dir = src.join("ocidir/blobs/sha256");
+    fs::create_dir_all(&oci_dir).unwrap();
+    fs::copy(&blob1, oci_dir.join(&hex1)).unwrap();
+    fs::copy(&blob2, oci_dir.join(&hex2)).unwrap();
+    fs::write(oci_dir.join(&manifest_hex), &manifest).unwrap();
+    fs::write(
+        src.join("ocidir/index.json"),
+        format!("{{\"manifests\":[{{\"digest\":\"sha256:{manifest_hex}\"}}]}}"),
+    )
+    .unwrap();
+    let oci_tar = src.join("img.oci.tar");
+    assert!(Command::new("tar")
+        .args(["-cf"])
+        .arg(&oci_tar)
+        .arg("-C")
+        .arg(src.join("ocidir"))
+        .arg("blobs")
+        .arg("index.json")
+        .status()
+        .unwrap()
+        .success());
+    // A fake curl on PATH: downloads copy $FAKE_CURL_ARCHIVE to -o dest,
+    // sums fetches print $FAKE_CURL_SUMS.
+    let curl = e.root.join("bin/curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/bash
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+url=""
+for a in "$@"; do url="$a"; done
+case "$url" in
+  *SHA256SUMS*|*CHECKSUM*|*.sha256|*sha256sums*)
+    cat "$FAKE_CURL_SUMS"
+    ;;
+  *)
+    if [ -n "$out" ]; then cp "$FAKE_CURL_ARCHIVE" "$out"; else cat "$FAKE_CURL_ARCHIVE"; fi
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    set_exec(&curl);
+    let run_pull = |args: &[&str], archive: &Path, sums_file: &Path| -> Output {
+        let mut c = e.profilo(args);
+        c.env("FAKE_CURL_ARCHIVE", archive);
+        c.env("FAKE_CURL_SUMS", sums_file);
+        c.output().unwrap()
+    };
+    // Catalog listing.
+    let out = e.run(&["image", "catalog"]);
+    e.must(&out, "image catalog");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("fedora:"), "{stdout}");
+    assert!(stdout.contains("ubuntu:"), "{stdout}");
+    assert!(stdout.contains("arch:"), "{stdout}");
+    // Unknown distro: clear error, nothing downloaded.
+    let out = e.run(&["image", "pull", "plan9"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown distro"));
+    // Catalog pull by distro:version, name inferred, sums verified.
+    let out = run_pull(&["image", "pull", "ubuntu:24.04"], &plain, &sums);
+    e.must(&out, "pull ubuntu:24.04");
+    let osr = e.data("images/ubuntu-24.04/etc/os-release");
+    assert_eq!(fs::read_to_string(&osr).unwrap(), "ID=pulled\n");
+    assert!(PathBuf::from(e.data("cache/ubuntu-base-24.04.4-base-amd64.tar.gz")).is_file());
+    // Second pull without --force refuses.
+    let out = run_pull(&["image", "pull", "ubuntu:24.04"], &plain, &sums);
+    assert!(!out.status.success());
+    assert!(outstderr_of(&out).contains("already exists"));
+    // OCI archive by file:// URL with an explicit name.
+    let oci_url = format!("file://{}", oci_tar.display());
+    let out = run_pull(
+        &["image", "pull", &oci_url, "--name", "ociimg"],
+        &oci_tar,
+        &sums,
+    );
+    e.must(&out, "pull oci url");
+    assert_eq!(
+        fs::read_to_string(e.data("images/ociimg/etc/os-release")).unwrap(),
+        "ID=oci2\n"
+    );
+    assert!(!PathBuf::from(e.data("images/ociimg/etc/stale")).exists());
+    assert!(!PathBuf::from(e.data("images/ociimg/etc/.wh.stale")).exists());
+    // Nested tarball (Arch shape) is flattened.
+    let arch_url = format!("file://{}", arch_tar.display());
+    let out = run_pull(
+        &["image", "pull", &arch_url, "--name", "archimg"],
+        &arch_tar,
+        &sums,
+    );
+    e.must(&out, "pull arch url");
+    assert_eq!(
+        fs::read_to_string(e.data("images/archimg/etc/os-release")).unwrap(),
+        "ID=arch\n"
+    );
+    // A wrong --sha256 keeps no image.
+    let out = run_pull(
+        &[
+            "image",
+            "pull",
+            &arch_url,
+            "--name",
+            "badimg",
+            "--sha256",
+            &"0".repeat(64),
+        ],
+        &arch_tar,
+        &sums,
+    );
+    assert!(!out.status.success());
+    assert!(!PathBuf::from(e.data("images/badimg")).exists());
+}
+
+fn outstderr_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
 /// Whether the filesystem holding `dir` supports reflink (FICLONE).
 fn supports_reflink(dir: &Path) -> bool {
     use std::os::fd::AsRawFd;
